@@ -31,11 +31,14 @@ module Citron
       raise ArgumentError, 'tools must be an array' unless tools.is_a?(Array)
       @messages = messages
       @tools = choice == 'none' ? [] : tools
+      @defs = {}
       @schemas = @tools.to_h do |tool|
         f = tool['function'] if tool.is_a?(Hash) && tool['type'] == 'function'
         raise ArgumentError, 'expected a function tool definition' unless f.is_a?(Hash) && identifier?(f['name'])
         params = f.fetch('parameters', {})
         raise ArgumentError, 'expected function parameters schema' unless params.is_a?(Hash) && params.fetch('properties',{}).is_a?(Hash)
+        defs = params['$defs'] || params['definitions']
+        @defs[f['name']] = defs.is_a?(Hash) ? defs : {}
         [f['name'],params.fetch('properties',{})]
       end
       if name
@@ -154,8 +157,7 @@ module Citron
         param = /\A<parameter=([^>\n]+)>\n?(.*?)\n?<\/parameter>\s*/m.match(rest)
         return unless param
         key, val = param.captures
-        schema = properties[key]
-        if schema.is_a?(Hash) && schema['type'] && schema['type'] != 'string'
+        if json_value?(properties[key], @defs.fetch(match[1], {}))
           begin
             val = JSON.parse(val)
           rescue JSON::ParserError
@@ -171,6 +173,23 @@ module Citron
     private
 
     def identifier?(s) = s.is_a?(String) && !s.empty? && !s.match?(/[<>\r\n]/)
+
+    # Whether a parameter's value is read as JSON rather than kept as text: a
+    # type other than string, or a $ref (local definitions resolved) or
+    # anyOf/oneOf/allOf branch that has one. Pydantic writes nested models as
+    # {"$ref": "#/$defs/Model"}, which clients then validate as objects.
+    # A schema without any type stays text, as before.
+    def json_value?(schema, defs, depth = 0)
+      return false unless schema.is_a?(Hash) && depth < 16
+      if (ref = schema['$ref']).is_a?(String)
+        name = ref[%r{\A#/(?:\$defs|definitions)/([^/]+)\z}, 1]
+        return name ? json_value?(defs[name], defs, depth + 1) : true
+      end
+      return schema['type'] != 'string' if schema['type']
+      %w[anyOf oneOf allOf].any? do |k|
+        schema[k].is_a?(Array) && schema[k].any? { |s| json_value?(s, defs, depth + 1) }
+      end
+    end
 
     def checked(text)
       raise ArgumentError, 'expected text message content' unless text.is_a?(String)

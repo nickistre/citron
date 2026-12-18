@@ -287,4 +287,27 @@ class ServerTest < Minitest::Test
       assert_match(/tool_choice/, JSON.parse(body).dig('error','message'))
     end
   end
+
+  # Pydantic (e.g. Paperless-ngx's classifier) writes nested models as $ref.
+  def test_tool_arguments_follow_refs_and_combinators
+    params = {'type'=>'object',
+              '$defs'=>{'Choice'=>{'type'=>'object','properties'=>{'ids'=>{'type'=>'array'}}}, 'Name'=>{'type'=>'string'}},
+              'properties'=>{'tags'=>{'$ref'=>'#/$defs/Choice'}, 'title'=>{'$ref'=>'#/$defs/Name'},
+                             'either'=>{'anyOf'=>[{'type'=>'string'},{'type'=>'integer'}]},
+                             'text'=>{'type'=>'string'}, 'free'=>{'description'=>'no type'},
+                             'remote'=>{'$ref'=>'https://example.com/schema.json'}}}
+    chat = Citron::Chat.new([{'role'=>'user','content'=>'hi'}], [{'type'=>'function','function'=>{'name'=>'f','parameters'=>params}}], 'auto')
+    body = "<function=f>\n" +
+      {'tags'=>'{"ids": [4, 3]}', 'title'=>'42', 'either'=>'7', 'text'=>'[1]', 'free'=>'{"a": 1}', 'remote'=>'{"b": 2}'}
+        .map { |k, v| "<parameter=#{k}>\n#{v}\n</parameter>\n" }.join + '</function>'
+    args = JSON.parse(chat.parse_call(body).dig(:function, :arguments))
+    assert_equal({'ids'=>[4, 3]}, args['tags'])
+    assert_equal '42', args['title']
+    assert_equal 7, args['either']
+    assert_equal '[1]', args['text']
+    assert_equal '{"a": 1}', args['free']
+    assert_equal({'b'=>2}, args['remote'])
+    either = chat.parse_call("<function=f>\n<parameter=either>\nnot json\n</parameter>\n</function>")
+    assert_equal({'either'=>'not json'}, JSON.parse(either.dig(:function, :arguments)))
+  end
 end
