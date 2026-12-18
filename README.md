@@ -64,6 +64,20 @@ Add `--draft "$draft_gguf"` to the `bin/citron` command to enable DFlash2.
 
 To accept images, download the [vision projector (903 MB)](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/main/mmproj-Qwen4-35B-A3B-BF16.gguf) and pass its path with `--mmproj /path/to/mmproj-Qwen4-35B-A3B-BF16.gguf`. Chat messages can then include images as `image_url` parts with base64 data URLs. Citron encodes each image on the CPU with llama.cpp’s mtmd, which maps the projector (about 0.9 GB) from the file, so the system can reclaim its pages between images.
 
+### Persistent Prompt Cache
+
+By default, cached sessions live within `--cache-size` and `--cache-sessions` and are lost when the server stops. To keep them on disk, give the cache a directory and a size limit in MiB:
+
+```sh
+bin/citron --listen --model ... --cache-dir /var/cache/citron --cache-disk 100000
+```
+
+Citron writes a session to disk when it is evicted from the in-memory cache, when it is too large for `--cache-size`, and when `--cache-size` would keep fewer than `--cache-min-checkpoints` of its checkpoints (default 1; `-1` keeps all, `0` never writes for this reason). At exit, it writes every cached session, newest first, so a stop timeout that cuts the flush short loses only the oldest. A later request with the same `prompt_cache_key`, or an unkeyed prompt that extends a saved one, restores the session from disk, also after a restart. Sessions with images stay in memory, because their token IDs refer to the running encoder.
+
+Each file is written to a temporary name, synced and renamed, so an interrupted write never looks complete. File names include a hash of the model shards (path, size and modification time), the drafter, projector and adapter, the context size and `--langfix`. At startup, Citron deletes its files that don't match. When the limit is reached, it removes the least recently used sessions; `-1` means no limit.
+
+With `--cache-disk-shared`, the limit covers every `*.pcache-*` file in the directory, oldest first, including other Citron settings and llama-server’s entries. Citron then keeps files of other settings instead of deleting them. This matches llama-server’s `--cache-disk-shared`, so both servers can share one directory and one limit.
+
 ### Fixing Language Mixtures
 
 Use `--langfix` to reduce unintended language switching in the answer. Citron skips the correction inside `<think>…</think>`. [Qwen4 LangFix](https://github.com/yi-sudo/qwen4-langfix)

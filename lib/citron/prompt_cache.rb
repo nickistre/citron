@@ -1,4 +1,6 @@
 require 'tmpdir'
+require 'digest'
+require_relative 'disk_cache'
 require_relative 'generation'
 
 module Citron
@@ -59,14 +61,16 @@ module Citron
   class PromptCache
     SPACING = 8192
     MAX_CHECKPOINTS = 32
-    Parked = Struct.new(:key, :tokens, :kv, :target, :draft, :checkpoints, :bytes)
+    Parked = Struct.new(:key, :tokens, :kv, :target, :draft, :checkpoints, :bytes, :used_at)
     attr_reader :cached_tokens
 
     def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192,
-                   storage: :ram, images: nil)
+                   storage: :ram, images: nil, disk: nil, min_checkpoints: 1)
       raise ArgumentError, 'cache-sessions must be positive' unless sessions.positive?
       raise ArgumentError, 'cache-storage must be file or ram' unless [:file,:ram].include?(storage)
       @file_backed = storage == :file
+      raise ArgumentError, 'cache-min-checkpoints must be -1 or more' if min_checkpoints < -1
+      @disk, @min_checkpoints = disk, min_checkpoints
       @images = images
       @looped = Weights.loop_adapter(looped) if looped
       @langfix = langfix
@@ -77,9 +81,18 @@ module Citron
     end
 
     def close
+      flush if @disk && @target
       trim_parked(0,0)
       release_graph
       @spill&.close
+    end
+
+    # Most valuable first, so a stop timeout cuts the least useful writes.
+    private def flush
+      park(@session_limit)
+      demote(@parked.pop) until @parked.empty?
+    rescue StandardError => e
+      warn "citron: prompt cache: flush at exit failed: #{e.full_message}"
     end
 
     private def release_graph
@@ -107,12 +120,10 @@ module Citron
       [[parts,history],draft]
     end
 
-    private def snapshot
-      target, draft = @target.snapshot, @drafter&.snapshot
+    # Keep a raw state as a checkpoint: in memory, or in the spill file with
+    # only the embedding history and draft ring positions in memory.
+    private def store_state(target, draft)
       return [target,draft] unless @file_backed
-
-      # The target and drafter share one slot. Keep the embedding history
-      # and draft ring positions with the range lengths in memory.
       parts = target.first
       if draft
         first, next_pos, ranges = draft
@@ -122,6 +133,8 @@ module Citron
       @spill ||= SpillFile.new(state_bytes)
       [[@spill.store(parts),parts.map(&:bytesize),target.last],draft]
     end
+
+    private def snapshot = store_state(@target.snapshot, @drafter&.snapshot)
 
     def generate(ids, limit, sampling:, seed:, reuse:, key: nil, timings: nil, &emit)
       sampling = sampling.for_generation(@vocab, ids)
@@ -220,7 +233,7 @@ module Citron
     def select_session(key, ids, boundary, reuse)
       live = @target.tokens
       active = reuse && key == @key ? reusable(live,@checkpoints,ids,boundary) : 0
-      best = nil
+      best = disk = prepared = nil
       position = active
       if reuse
         @parked.each do |entry|
@@ -229,18 +242,60 @@ module Citron
           next if key.nil? && n*4 < entry.tokens.size
           best, position = entry, n if n > position
         end
+        disk, prepared, n = disk_candidate(key,ids,boundary,position)
+        position = n if disk
       end
-      if best
+      if disk
+        resume_disk(disk,position,prepared)
+      elsif best
         @parked.delete_if { |entry| entry.equal?(best) }
         resume(best,position)
       elsif !live.empty? && (key != @key || (reuse && !key && active*2 < live.size))
         park
       end
-      if !best && key != @key
+      if !best && !disk && key != @key
         # Different explicit identities have independent rollback histories.
         self.checkpoints = {}
       end
       position
+    end
+
+    # The disk entry that reuses more than `floor` tokens and opens cleanly.
+    def disk_candidate(key, ids, boundary, floor)
+      return unless @disk
+      @disk.entries.select { |e| e.key == key }
+           .map { |e| [e, reusable(e.tokens,e.states,ids,boundary)] }
+           .reject { |e,n| n <= floor || (key.nil? && n*4 < e.tokens.size) }
+           .sort_by { |_,n| -n }
+           .each do |e,n|
+             prepared = @disk.prepare(e,n,layout)
+             return [e,prepared,n] if prepared
+           end
+      nil
+    end
+
+    def resume_disk(entry, position, prepared)
+      io, (target, draft) = prepared
+      started = clock
+      park unless entry.key && entry.key == @key
+      @target.transfer_kv(position,io,entry.tokens.size,offset:entry.kv_offset)
+      @target.tokens.replace(entry.tokens.first(position))
+      @target.rewind(position,target)
+      @drafter&.rewind(draft)
+      self.checkpoints = {}
+      adopt(io,entry,position)
+      warn format('citron: prompt cache: restored %d tokens from disk in %.2f s', position, clock-started)
+      @disk.remove(entry)
+    ensure
+      io&.close
+    end
+
+    # Bring back the newest checkpoints at or before the position that fit the budget.
+    def adopt(io, entry, position)
+      bytes = state_bytes
+      positions = entry.states.keys.select { |n| n <= position }.sort.last(MAX_CHECKPOINTS)
+      positions.shift while !positions.empty? && positions.size*bytes + parked_bytes > @budget
+      positions.each { |n| @checkpoints[n] = store_state(*@disk.read_state(io,entry,n)) }
     end
 
     def resume(entry,position)
@@ -269,22 +324,58 @@ module Citron
     end
 
     def trim_parked(count, reserved_bytes)
-      discard(@parked.shift) while !@parked.empty? && (@parked.size > count || parked_bytes+reserved_bytes > @budget)
+      demote(@parked.shift) while !@parked.empty? && (@parked.size > count || parked_bytes+reserved_bytes > @budget)
+    end
+
+    # An evicted session goes to the disk tier when there is one.
+    def demote(entry)
+      write_parked(entry) if persistable?(entry.tokens)
+    ensure
+      discard(entry)
+    end
+
+    def write_parked(entry)
+      states = entry.checkpoints.merge(entry.tokens.size => [entry.target,entry.draft])
+      to_disk(entry.key, entry.tokens, states.transform_values { |s| -> { saved_state(s) } }, entry.used_at) do |io,_|
+        if @file_backed
+          IO.copy_stream(entry.kv, io, entry.kv.size, 0)
+        else
+          entry.kv.each { |data| io.write(data) }
+        end
+      end
+    end
+
+    # True when the session is on disk. A failed write falls back to the
+    # behaviour without a disk tier: the session is dropped.
+    def to_disk(key, tokens, states, used_at, &kv)
+      kv_bytes = @target.kv_bytes(tokens.size)
+      @disk.write(key: key, tokens: tokens, kv_bytes: kv_bytes, states: states, layout: layout, used_at: used_at,
+                  estimate: kv_bytes + states.size*state_bytes + tokens.size*4, &kv)
+    rescue SystemCallError, IOError => e
+      warn "citron: prompt cache: could not write #{tokens.size} tokens to disk: #{e.message}"
+      false
     end
 
     def park(max_entries = @session_limit-1)
       tokens = @target.tokens
-      return if tokens.empty? || max_entries.zero?
+      return if tokens.empty?
+      persist = persistable?(tokens)
       bytes = @target.kv_bytes(tokens.size) + state_bytes + tokens.size*8
-      return if bytes > @budget
-      if @key && (old = @parked.find { |entry| entry.key == @key })
-        @parked.delete(old)
-        discard(old)
+      if max_entries.zero? || bytes > @budget
+        # No room in the budget or no parked slot left: the disk tier takes it whole.
+        return unless persist
+        drop_parked(@key)
+        return write_live
       end
+      drop_parked(@key)
+      @disk&.supersede(@key, tokens) if persist
       points = @checkpoints.dup
       # A prefill-only request already saved the live end of the sequence.
       tip = points.delete(tokens.size)
+      total = points.size
       points.shift until points.empty? || bytes + points.size*state_bytes <= @budget
+      # Keep the checkpoints by writing the session to disk instead of trimming them.
+      return write_live if persist && points.size < [@min_checkpoints.negative? ? total : @min_checkpoints, total].min
       bytes += points.size*state_bytes
       trim_parked(max_entries-1, bytes)
       kv = @file_backed ? SpillFile.open : []
@@ -302,7 +393,26 @@ module Citron
         kv.close if @file_backed
         raise
       end
-      @parked << Parked.new(@key,tokens.dup,kv,target,draft,points,bytes)
+      @parked << Parked.new(@key,tokens.dup,kv,target,draft,points,bytes,Time.now)
+    end
+
+    # Image token ids index this process's encoder, so those sessions stay in memory.
+    def persistable?(tokens) = !!@disk && tokens.none?(&:negative?)
+    def layout = @layout ||= Digest::SHA256.digest("#{@target.layout_signature}|#{@drafter&.state_bytes}")
+    def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    # A newer copy of this session replaces the parked one.
+    def drop_parked(key)
+      return unless key && (old = @parked.find { |entry| entry.key == key })
+      @parked.delete(old)
+      discard(old)
+    end
+
+    def write_live
+      tokens = @target.tokens
+      states = @checkpoints.transform_values { |s| -> { saved_state(s) } }
+      states[tokens.size] ||= -> { [@target.snapshot, @drafter&.snapshot] }
+      to_disk(@key, tokens.dup, states, Time.now) { |io,offset| @target.transfer_kv(tokens.size,io,offset:offset) }
     end
 
     def checkpoint(position)
