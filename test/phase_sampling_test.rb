@@ -75,4 +75,48 @@ class PhaseSamplingTest < Minitest::Test
     assert_equal [0, CLOSE], [n, token]
     assert_same @answer, sampler.after_token(token)
   end
+
+  TOOL = 95
+
+  # tool_choice "required": reasoning runs as usual, then the first answer
+  # token can only be <tool_call>, after which sampling is the request's own.
+  def test_forced_token_opens_the_answer_after_reasoning
+    tags = {'<think>' => [OPEN], '</think>' => [CLOSE]}
+    inner = Citron::Sampling.new(temperature: 1, top_p: 1)
+    any = row([1, 2], [1, 0])
+    Citron::Vocab.stub(:tokens, ->(_, text) { tags.fetch(text) }) do
+      forced = Citron::ForcedToken.new(inner, TOOL)
+      # Reasoning off: the prompt ends in </think> and the answer starts at once.
+      now = forced.for_generation(nil, [OPEN, CLOSE])
+      assert_equal({TOOL => 1.0}, now.target(any))
+      assert_equal TOOL, now.sample(any, Random.new(1))
+      assert_same inner, now.after_token(TOOL)
+
+      # Reasoning on: unchanged until the close is consumed.
+      thinking = forced.for_generation(nil, [OPEN])
+      assert_equal inner.target(any), thinking.target(any)
+      still = thinking.after_token(1)
+      assert_equal inner.target(any), still.target(any)
+      answer = still.after_token(CLOSE)
+      assert_equal({TOOL => 1.0}, answer.target(any))
+      assert_same inner, answer.after_token(TOOL)
+      assert_equal inner.target(any), thinking.target(any), 'steps must not change the caller'
+    end
+  end
+
+  def test_verifier_rejects_drafts_other_than_the_forced_token
+    tags = {'<think>' => [OPEN], '</think>' => [CLOSE]}
+    rows = [row([CLOSE, 1], [1, 0]), row([1, 2], [1, 0]), row([2, 1], [1, 0])]
+    Citron::Vocab.stub(:tokens, ->(_, text) { tags.fetch(text) }) do
+      thinking = Citron::ForcedToken.new(@answer, TOOL).for_generation(nil, [OPEN])
+      # The close is accepted, the next draft is not <tool_call>: the correction is.
+      n, token, sampler = Citron::DFlash2.accept([[CLOSE, {CLOSE => 1.0}], [1, {1 => 1.0}]], rows, thinking, Random.new(1))
+      assert_equal [1, TOOL], [n, token]
+      assert_equal({TOOL => 1.0}, sampler.target(rows.last))
+      # A drafted <tool_call> passes and hands over to the answer's sampling.
+      n, token, sampler = Citron::DFlash2.accept([[CLOSE, {CLOSE => 1.0}], [TOOL, {TOOL => 1.0}]], rows, thinking, Random.new(1))
+      assert_equal [2, 2], [n, token]
+      assert_same @answer, sampler
+    end
+  end
 end

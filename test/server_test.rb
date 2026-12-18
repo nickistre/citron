@@ -206,4 +206,47 @@ class ServerTest < Minitest::Test
     request({messages: [{role: 'user', content: 'Hi'}], seed: 7}, pieces: ['x']) { |_, s, _| seeds << s }
     assert_equal 7, seeds.last
   end
+
+  # Clients such as llama_index (Paperless-ngx's AI suggestions) send
+  # tool_choice "required" or a named function and expect a tool call.
+  def test_tool_choice_required_and_named_force_a_call
+    @server.instance_variable_set(:@tool_start, 0)
+    @server.instance_variable_set(:@tool_end, 2)
+    tools = [{type:'function',function:{name:'lookup'}},{type:'function',function:{name:'other'}}]
+    pieces = ['',"<function=lookup>\n</function>",'']
+    ['required', {type:'function',function:{name:'lookup'}}].each do |choice|
+      forced = nil
+      status, body = request({messages:[{role:'user',content:'Look it up.'}], tools: tools, tool_choice: choice},
+                             pieces: pieces) { |sampling, _, _| forced = sampling }
+      assert_equal 200, status, body
+      assert_instance_of Citron::ForcedToken, forced
+      assert_equal({0 => 1.0}, forced.target(''))
+      message = JSON.parse(body).dig('choices',0,'message')
+      assert_equal 'lookup', message.dig('tool_calls',0,'function','name')
+      assert_equal 'tool_calls', JSON.parse(body).dig('choices',0,'finish_reason')
+    end
+    plain = nil
+    request({messages:[{role:'user',content:'Hi'}], tools: tools, tool_choice: 'auto'}, pieces: ['x']) { |s, _, _| plain = s }
+    assert_instance_of Citron::Sampling, plain
+  end
+
+  def test_named_tool_choice_offers_only_that_function
+    tools = [{'type'=>'function','function'=>{'name'=>'lookup'}},{'type'=>'function','function'=>{'name'=>'other'}}]
+    chat = Citron::Chat.new([{'role'=>'user','content'=>'hi'}], tools, {'type'=>'function','function'=>{'name'=>'other'}})
+    assert chat.required?
+    assert_equal ['other'], chat.tools.map { |t| t['function']['name'] }
+    refute_nil chat.parse_call("<function=other>\n</function>")
+    assert_nil chat.parse_call("<function=lookup>\n</function>")
+    refute Citron::Chat.new([{'role'=>'user','content'=>'hi'}], tools, 'auto').required?
+  end
+
+  def test_rejects_bad_tool_choices
+    tools = [{type:'function',function:{name:'lookup'}}]
+    [['always', tools], [{type:'function',function:{name:'absent'}}, tools], [{type:'function'}, tools],
+     ['required', []], [{type:'function',function:{name:'lookup'}}, []]].each do |choice, given|
+      status, body = request({messages:[{role:'user',content:'Hi'}], tools: given, tool_choice: choice})
+      assert_equal 400, status, choice.inspect
+      assert_match(/tool_choice/, JSON.parse(body).dig('error','message'))
+    end
+  end
 end
