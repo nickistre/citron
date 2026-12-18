@@ -47,6 +47,7 @@ module Citron
     # Write one session. `states` maps positions to procs returning
     # [[ranges, history], draft]; the block writes kv_bytes of KV at the io's position.
     def write(key:, tokens:, kv_bytes:, states:, layout:, estimate:, used_at: Time.now)
+      supersede(key, tokens)
       return false if @limit.positive? && estimate > @limit
       make_room(estimate)
       path = File.join(@dir, "#{@prefix}#{@seq}")
@@ -103,6 +104,25 @@ module Citron
         [first == NIL64 ? nil : first, next_pos == NIL64 ? nil : next_pos, Array.new(u32.()) { take.(u64.()) }]
       end
       [[parts, history], draft]
+    end
+
+    # A keyed session replaces its older copies; an unkeyed one replaces the
+    # unkeyed entries it extends.
+    def supersede(key, tokens)
+      @entries.select { |e| key ? e.key == key : (e.key.nil? && tokens.first(e.tokens.size) == e.tokens) }
+              .each { |e| remove(e) }
+    end
+
+    # Open an entry and read the state at `position`, before the device changes.
+    def prepare(entry, position, layout)
+      io = File.open(entry.path, 'rb')
+      head = read_head(io, entry.path)
+      raise IOError, 'saved by another build or changed on disk' unless head && head.tokens == entry.tokens && head.layout == layout
+      [io, read_state(io, head, position)]
+    rescue SystemCallError, IOError => e
+      io&.close
+      remove(entry, e.message)
+      nil
     end
 
     private

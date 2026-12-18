@@ -88,4 +88,35 @@ class DiskCacheTest < Minitest::Test
     assert File.exist?("#{foreign}1.tmp")
     assert_equal %w[a b], d.entries.map(&:key)
   end
+
+  def test_new_entry_replaces_same_key_and_unkeyed_prefixes
+    d = disk
+    put(d, 'k', [1,2]); put(d, nil, [5,6])
+    put(d, 'k', [1,2,3]); put(d, nil, [5,6,7]); put(d, nil, [9])
+    assert_equal [['k',[1,2,3]], [nil,[5,6,7]], [nil,[9]]], d.entries.map { |e| [e.key, e.tokens] }
+    assert_equal 3, Dir.children(@dir).size
+  end
+
+  def test_prepare_drops_missing_and_mismatched_entries
+    d = disk
+    put(d, 'a', [1]); put(d, 'b', [2])
+    a, b = d.entries
+    File.unlink(a.path)
+    assert_nil d.prepare(a, 1, LAYOUT)
+    assert_nil d.prepare(b, 1, Digest::SHA256.digest('other build'))
+    assert_empty d.entries
+    refute File.exist?(b.path)
+  end
+
+  def test_prepared_file_stays_readable_after_removal
+    d = disk
+    put(d, 'a', [1,2], states: {2 => STATE})
+    e = d.entries[0]
+    io, state = d.prepare(e, 2, LAYOUT)
+    assert_equal STATE, state
+    d.remove(e)
+    assert_equal 'K'*16, io.pread(16, e.kv_offset)
+  ensure
+    io&.close
+  end
 end
