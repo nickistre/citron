@@ -1,3 +1,14 @@
+## About this branch
+
+`main-custom` is upstream `main` plus the items below. Each item lives on its own branch off `main` and is merged with `--no-ff`.
+
+1. **Persistent prompt cache** (`feature/prompt-cache-disk-tier`, `e882ce7`..`3b71070`, merged in `8e40916`). Adds `--cache-dir`, `--cache-disk`, `--cache-disk-shared` and `--cache-min-checkpoints`; see [Persistent Prompt Cache](#persistent-prompt-cache).
+   - Ported from llama.cpp-custom `main-upstream-custom`: `e4dc67433`, `e328460b8`, `983107ff3`, `e577c74e7` and `288767458`.
+   - Tested with the CPU suite on taki (61 runs, 0 failures) and the Vulkan suite on the RX 7900 XTX (0 failures, 0 skips).
+   - The 105k-token restore, restart, shared-limit and exit-flush results are in llamacpp-amd §46 (addendum).
+
+---
+
 **Ports to other hardware, including macOS, are available; see the [wiki](https://github.com/kazuho/citron/wiki).**
 
 # Citron
