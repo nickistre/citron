@@ -349,17 +349,24 @@ module Citron
 
     def park(max_entries = @session_limit-1)
       tokens = @target.tokens
-      return if tokens.empty? || max_entries.zero?
+      return if tokens.empty?
+      persist = persistable?(tokens)
       bytes = @target.kv_bytes(tokens.size) + state_bytes + tokens.size*8
-      return if bytes > @budget
-      if @key && (old = @parked.find { |entry| entry.key == @key })
-        @parked.delete(old)
-        discard(old)
+      if max_entries.zero? || bytes > @budget
+        # No room in the budget or no parked slot left: the disk tier takes it whole.
+        return unless persist
+        drop_parked(@key)
+        return write_live
       end
+      drop_parked(@key)
+      @disk&.supersede(@key, tokens) if persist
       points = @checkpoints.dup
       # A prefill-only request already saved the live end of the sequence.
       tip = points.delete(tokens.size)
+      total = points.size
       points.shift until points.empty? || bytes + points.size*state_bytes <= @budget
+      # Keep the checkpoints by writing the session to disk instead of trimming them.
+      return write_live if persist && points.size < [@min_checkpoints.negative? ? total : @min_checkpoints, total].min
       bytes += points.size*state_bytes
       trim_parked(max_entries-1, bytes)
       kv = @file_backed ? SpillFile.open : []
@@ -384,6 +391,20 @@ module Citron
     def persistable?(tokens) = !!@disk && tokens.none?(&:negative?)
     def layout = @layout ||= Digest::SHA256.digest("#{@target.layout_signature}|#{@drafter&.state_bytes}")
     def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    # A newer copy of this session replaces the parked one.
+    def drop_parked(key)
+      return unless key && (old = @parked.find { |entry| entry.key == key })
+      @parked.delete(old)
+      discard(old)
+    end
+
+    def write_live
+      tokens = @target.tokens
+      states = @checkpoints.transform_values { |s| -> { saved_state(s) } }
+      states[tokens.size] ||= -> { [@target.snapshot, @drafter&.snapshot] }
+      to_disk(@key, tokens.dup, states, Time.now) { |io,offset| @target.transfer_kv(tokens.size,io,offset:offset) }
+    end
 
     def checkpoint(position)
       kept = @checkpoints.select { |n,_| n % SPACING == 0 }

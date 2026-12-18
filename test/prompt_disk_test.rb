@@ -91,4 +91,59 @@ class PromptDiskTest < Minitest::Test
       end
     end
   end
+
+  def test_unreadable_disk_entry_falls_back_to_prefill
+    fresh_dir do
+      c = cache(:ram, sessions: 1)
+      warm(c, 'a', [1,2,3,4])
+      warm(c, 'b', [5,6,7])                      # sessions: 1 writes a straight to disk (Task 8)
+      path = c.instance_variable_get(:@disk).entries.first.path
+      File.truncate(path, File.size(path) - 1)
+      assert_equal 0, warm(c, 'a', [1,2,3,4,5])
+      refute File.exist?(path)
+    ensure
+      c&.close
+    end
+  end
+
+  def test_session_over_the_budget_goes_straight_to_disk
+    ids = Array.new(200_000) { |i| i } # 1.6 MB of stub KV against a 1 MiB budget
+    STORAGES.each do |storage|
+      fresh_dir do
+        c = cache(storage, ram_mib: 1)
+        warm(c, 'a', ids); warm(c, 'b', [1,2,3])
+        assert_empty c.instance_variable_get(:@parked)
+        assert_equal ['a'], disk_keys(c)
+        assert_equal ids.size-1, warm(c, 'a', ids + [7])
+      ensure
+        c&.close
+      end
+      fresh_dir do # without a disk tier: dropped, as before
+        c = cache(storage, ram_mib: 1, disk: nil)
+        warm(c, 'a', ids); warm(c, 'b', [1,2,3])
+        assert_equal 0, warm(c, 'a', ids + [7])
+      ensure
+        c&.close
+      end
+    end
+  end
+
+  # 20000 tokens checkpoint at 8192, 16384 and 19999 (the tip). With 300 kB
+  # states and a 1 MiB budget, parking keeps only the checkpoint at 16384.
+  def test_min_checkpoints_writes_instead_of_trimming
+    ids = Array.new(20_000) { |i| i }
+    edit = ids.dup
+    edit[10_000] = 10**9
+    [[1, 0], [2, 8192], [-1, 8192], [0, 0]].each do |min, expected|
+      STORAGES.each do |storage|
+        fresh_dir do
+          c = cache(storage, ram_mib: 1, min_checkpoints: min, target: Target.new(state_bytes: 300_000))
+          warm(c, 'a', ids); warm(c, 'b', [1,2,3])
+          assert_equal expected, warm(c, 'a', edit), "min #{min} #{storage}"
+        ensure
+          c&.close
+        end
+      end
+    end
+  end
 end
