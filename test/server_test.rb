@@ -206,4 +206,9 @@ class ServerTest < Minitest::Test
     request({messages: [{role: 'user', content: 'Hi'}], seed: 7}, pieces: ['x']) { |_, s, _| seeds << s }
     assert_equal 7, seeds.last
   end
+
+  def test_cache_disk_needs_cache_dir_before_loading_the_model
+    error = assert_raises(ArgumentError) { Citron::Server.new('absent.gguf', context_size: 128, cache_disk: 100) }
+    assert_equal '--cache-disk needs --cache-dir', error.message
+  end
 end

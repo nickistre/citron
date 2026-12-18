@@ -67,6 +67,18 @@ parser = OptionParser.new do |opts|
     raise OptionParser::InvalidArgument, 'cache-size must be nonnegative' if v.negative?
     server_options[:cache_ram] = v
   end
+  opts.on('--cache-dir DIR', 'Directory of the persistent prompt cache (default off)') { |v| server_options[:cache_dir] = v }
+  opts.on('--cache-disk MIB', Integer, 'Persistent prompt cache limit in MiB, needs --cache-dir (default 0 = off, -1 = no limit)') do |v|
+    raise OptionParser::InvalidArgument, 'cache-disk must be -1 or more' if v < -1
+    server_options[:cache_disk] = v
+  end
+  opts.on('--[no-]cache-disk-shared', 'Apply --cache-disk to every *.pcache-* file in --cache-dir, llama-server entries included (default off)') do |v|
+    server_options[:cache_disk_shared] = v
+  end
+  opts.on('--cache-min-checkpoints N', Integer, 'Write a session to disk with all checkpoints when --cache-size keeps fewer than N (default 1, -1 = all, 0 = never)') do |v|
+    raise OptionParser::InvalidArgument, 'cache-min-checkpoints must be -1 or more' if v < -1
+    server_options[:cache_min_checkpoints] = v
+  end
   opts.on('--model-id NAME', 'Model ID reported by the API (default: the GGUF general.name)') { |v| server_options[:model_id] = v }
   opts.on('--mmproj FILE', 'Accept images, encoded with this vision projector GGUF (default off)') do |file|
     raise OptionParser::InvalidArgument, 'mmproj file not found' unless File.file?(file)
