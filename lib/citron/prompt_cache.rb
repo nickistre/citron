@@ -273,7 +273,36 @@ module Citron
     end
 
     def trim_parked(count, reserved_bytes)
-      discard(@parked.shift) while !@parked.empty? && (@parked.size > count || parked_bytes+reserved_bytes > @budget)
+      demote(@parked.shift) while !@parked.empty? && (@parked.size > count || parked_bytes+reserved_bytes > @budget)
+    end
+
+    # An evicted session goes to the disk tier when there is one.
+    def demote(entry)
+      write_parked(entry) if persistable?(entry.tokens)
+    ensure
+      discard(entry)
+    end
+
+    def write_parked(entry)
+      states = entry.checkpoints.merge(entry.tokens.size => [entry.target,entry.draft])
+      to_disk(entry.key, entry.tokens, states.transform_values { |s| -> { saved_state(s) } }, entry.used_at) do |io,_|
+        if @file_backed
+          IO.copy_stream(entry.kv, io, entry.kv.size, 0)
+        else
+          entry.kv.each { |data| io.write(data) }
+        end
+      end
+    end
+
+    # True when the session is on disk. A failed write falls back to the
+    # behaviour without a disk tier: the session is dropped.
+    def to_disk(key, tokens, states, used_at, &kv)
+      kv_bytes = @target.kv_bytes(tokens.size)
+      @disk.write(key: key, tokens: tokens, kv_bytes: kv_bytes, states: states, layout: layout, used_at: used_at,
+                  estimate: kv_bytes + states.size*state_bytes + tokens.size*4, &kv)
+    rescue SystemCallError, IOError => e
+      warn "citron: prompt cache: could not write #{tokens.size} tokens to disk: #{e.message}"
+      false
     end
 
     def park(max_entries = @session_limit-1)
