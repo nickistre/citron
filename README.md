@@ -14,6 +14,9 @@
 4. **`tool_choice` `required` and named functions** (`feature/tool-choice-required`, `f4d7adb`, merged in `0335293`). `tool_choice` also accepts `"required"` and `{"type": "function", "function": {"name": ...}}`; a named function is the only tool offered. Either form makes the answer open with `<tool_call>`: reasoning runs as usual, then the first answer token is forced (DFlash2 verification rejects any other draft). Unknown values, unknown names and a required call without tools still return 400.
    - Why: llama_index sends `required` (Paperless-ngx AI suggestions use `tool_required=True`), and citron's 400 "tool_choice must be auto or none" surfaced as a Paperless 500.
    - Tested with the CPU suite (68 runs, 0 failures; 3 GPU cases skipped) in llamacpp-amd's Ubuntu 24.04 / Ruby 3.2 builder.
+5. **`$ref` and `anyOf` tool arguments read as JSON** (`feature/tool-args-schema-refs`, `7620fd8`, merged in `59e5e81`). A tool-call parameter was decoded as JSON only when its schema had a non-string `type`. Local `$ref`s (`#/$defs/...`, `#/definitions/...`) are now resolved, and an `anyOf`/`oneOf`/`allOf` branch with a non-string type also selects JSON, with the text kept if it doesn't parse. String-typed and typeless parameters still keep the text.
+   - Why: Pydantic writes nested models as `{"$ref": "#/$defs/Model"}`; Paperless-ngx's AI suggestions got `tags` etc. back as JSON strings and failed validation ("Input should be a valid dictionary").
+   - Tested with the CPU suite (69 runs, 0 failures; 3 GPU cases skipped) in llamacpp-amd's Ubuntu 24.04 / Ruby 3.2 builder.
 
 ---
 
