@@ -77,4 +77,18 @@ class PromptDiskTest < Minitest::Test
       end
     end
   end
+
+  def test_evicted_session_is_restored_from_disk
+    STORAGES.each do |storage|
+      fresh_dir do
+        c = cache(storage, sessions: 2)
+        warm(c, 'a', [1,2,3,4]); warm(c, 'b', [5,6,7,8]); warm(c, 'c', [9,10,11,12])
+        _, err = capture_io { assert_equal 3, warm(c, 'a', [1,2,3,4,13]), storage }
+        assert_match(/restored 3 tokens from disk/, err)
+        assert_equal ['b'], disk_keys(c) # a left the disk tier; parking c evicted b
+      ensure
+        c&.close
+      end
+    end
+  end
 end

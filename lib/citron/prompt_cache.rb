@@ -224,7 +224,7 @@ module Citron
     def select_session(key, ids, boundary, reuse)
       live = @target.tokens
       active = reuse && key == @key ? reusable(live,@checkpoints,ids,boundary) : 0
-      best = nil
+      best = disk = prepared = nil
       position = active
       if reuse
         @parked.each do |entry|
@@ -233,18 +233,60 @@ module Citron
           next if key.nil? && n*4 < entry.tokens.size
           best, position = entry, n if n > position
         end
+        disk, prepared, n = disk_candidate(key,ids,boundary,position)
+        position = n if disk
       end
-      if best
+      if disk
+        resume_disk(disk,position,prepared)
+      elsif best
         @parked.delete_if { |entry| entry.equal?(best) }
         resume(best,position)
       elsif !live.empty? && (key != @key || (reuse && !key && active*2 < live.size))
         park
       end
-      if !best && key != @key
+      if !best && !disk && key != @key
         # Different explicit identities have independent rollback histories.
         self.checkpoints = {}
       end
       position
+    end
+
+    # The disk entry that reuses more than `floor` tokens and opens cleanly.
+    def disk_candidate(key, ids, boundary, floor)
+      return unless @disk
+      @disk.entries.select { |e| e.key == key }
+           .map { |e| [e, reusable(e.tokens,e.states,ids,boundary)] }
+           .reject { |e,n| n <= floor || (key.nil? && n*4 < e.tokens.size) }
+           .sort_by { |_,n| -n }
+           .each do |e,n|
+             prepared = @disk.prepare(e,n,layout)
+             return [e,prepared,n] if prepared
+           end
+      nil
+    end
+
+    def resume_disk(entry, position, prepared)
+      io, (target, draft) = prepared
+      started = clock
+      park unless entry.key && entry.key == @key
+      @target.transfer_kv(position,io,entry.tokens.size,offset:entry.kv_offset)
+      @target.tokens.replace(entry.tokens.first(position))
+      @target.rewind(position,target)
+      @drafter&.rewind(draft)
+      self.checkpoints = {}
+      adopt(io,entry,position)
+      warn format('citron: prompt cache: restored %d tokens from disk in %.2f s', position, clock-started)
+      @disk.remove(entry)
+    ensure
+      io&.close
+    end
+
+    # Bring back the newest checkpoints at or before the position that fit the budget.
+    def adopt(io, entry, position)
+      bytes = state_bytes
+      positions = entry.states.keys.select { |n| n <= position }.sort.last(MAX_CHECKPOINTS)
+      positions.shift while !positions.empty? && positions.size*bytes + parked_bytes > @budget
+      positions.each { |n| @checkpoints[n] = store_state(*@disk.read_state(io,entry,n)) }
     end
 
     def resume(entry,position)
