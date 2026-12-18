@@ -6,6 +6,8 @@
    - Ported from llama.cpp-custom `main-upstream-custom`: `e4dc67433`, `e328460b8`, `983107ff3`, `e577c74e7` and `288767458`.
    - Tested with the CPU suite on taki (61 runs, 0 failures) and the Vulkan suite on the RX 7900 XTX (0 failures, 0 skips).
    - The 105k-token restore, restart, shared-limit and exit-flush results are in llamacpp-amd §46 (addendum).
+2. **OpenAI `reasoning_effort` aliases** (`feature/reasoning-effort-aliases`, `72ec87b`, merged in `e1ae5db`). `none` and `minimal` mean `off`, `medium` means `high` (the default effort), so clients and proxies that send OpenAI or llama-server values no longer get 400 "unknown reasoning effort". Other unknown values still return 400.
+   - Tested with the CPU suite (62 runs, 0 failures; 3 GPU cases skipped) in llamacpp-amd's Ubuntu 24.04 / Ruby 3.2 builder.
 
 ---
 
