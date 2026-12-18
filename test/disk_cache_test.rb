@@ -61,4 +61,31 @@ class DiskCacheTest < Minitest::Test
     assert_empty disk(key: 'new', shared: true).entries
     assert_equal 1, disk(key: 'old').entries.size
   end
+
+  def test_limit_removes_the_least_recently_used_first
+    d = disk(limit_mib: 1)
+    t = Time.now
+    put(d, 'a', [1], kv: BIG, used_at: t-30)
+    put(d, 'b', [2], kv: BIG, used_at: t-10)
+    put(d, 'c', [3], kv: BIG, used_at: t-20) # written last, used before b
+    assert_equal %w[c b], d.entries.map(&:key)
+  end
+
+  def test_entry_over_the_limit_is_not_written
+    refute put(disk(limit_mib: 1), 'a', [1], kv: 'K'*(1100*1024))
+    assert_empty Dir.children(@dir)
+  end
+
+  def test_shared_limit_counts_and_removes_llama_server_files
+    foreign = File.join(@dir, 'Other.pcache-0123456789abcdef-0')
+    File.write(foreign, BIG)
+    File.utime(Time.now-60, Time.now-60, foreign)
+    File.write("#{foreign}1.tmp", BIG) # another server's write in progress: not counted, not removed
+    d = disk(limit_mib: 1, shared: true)
+    put(d, 'a', [1], kv: BIG)
+    put(d, 'b', [2], kv: BIG)
+    refute File.exist?(foreign)
+    assert File.exist?("#{foreign}1.tmp")
+    assert_equal %w[a b], d.entries.map(&:key)
+  end
 end

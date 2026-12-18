@@ -185,6 +185,32 @@ module Citron
     rescue Errno::ENOENT
     end
 
-    def make_room(_) = nil # Task 3
+    public def remove(entry, why = nil)
+      @entries.delete(entry)
+      remove_path(entry.path, why)
+    end
+
+    def make_room(new_bytes)
+      return if @limit.zero?
+      unless @shared
+        remove(@entries.first, 'making room') while !@entries.empty? && bytes + new_bytes > @limit
+        return
+      end
+      files = Dir.children(@dir).filter_map do |name|
+        next unless name.include?('.pcache-') && !name.end_with?('.tmp')
+        path = File.join(@dir, name)
+        st = File.stat(path)
+        [st.mtime, path, st.size] if st.file?
+      rescue Errno::ENOENT # removed by another server meanwhile
+        nil
+      end.sort
+      total = files.sum { |_,_,size| size }
+      files.each do |_, path, size|
+        break if total + new_bytes <= @limit
+        remove_path(path, 'making room on shared disk')
+        @entries.reject! { |e| e.path == path }
+        total -= size
+      end
+    end
   end
 end
