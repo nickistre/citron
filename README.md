@@ -11,6 +11,9 @@
 3. **Tool JSON spaced like the template's `tojson`** (`feature/tool-json-spacing`, `1e8eeda`, merged in `0261fff`). Tool schemas in the system prompt, and non-string arguments of earlier tool calls, are written the way llama.cpp and Hugging Face render the GGUF template's `tojson` (Python `json.dumps`: `", "` and `": "`, non-ASCII kept) instead of compact JSON. Tool-call arguments in responses stay compact.
    - Why: with reasoning off and no system message, Qwen4 denied having tools with compact JSON (0/4 calls on taki; llama-server on the same GGUF 6/6). A raw-prompt A/B went from 1/3 to 3/3 with the spacing.
    - Tested with the CPU suite (63 runs, 0 failures; 3 GPU cases skipped); the new test checks the prompt against llama.cpp's `/apply-template` output.
+4. **`tool_choice` `required` and named functions** (`feature/tool-choice-required`, `f4d7adb`, merged in `0335293`). `tool_choice` also accepts `"required"` and `{"type": "function", "function": {"name": ...}}`; a named function is the only tool offered. Either form makes the answer open with `<tool_call>`: reasoning runs as usual, then the first answer token is forced (DFlash2 verification rejects any other draft). Unknown values, unknown names and a required call without tools still return 400.
+   - Why: llama_index sends `required` (Paperless-ngx AI suggestions use `tool_required=True`), and citron's 400 "tool_choice must be auto or none" surfaced as a Paperless 500.
+   - Tested with the CPU suite (68 runs, 0 failures; 3 GPU cases skipped) in llamacpp-amd's Ubuntu 24.04 / Ruby 3.2 builder.
 
 ---
 
