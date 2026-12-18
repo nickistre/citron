@@ -285,9 +285,17 @@ module Citron
     def state_bytes = @active.sum { |g,_,_| g.zero.sum { |_,words| words*4 } }
     def kv_bytes(tokens) = @active.sum { |g,_,_| g.kv_bytes(tokens) }
 
-    def transfer_kv(tokens, kv, stored_tokens = nil)
-      pos = 0
+    # A file keeps the ranges packed from `offset`; RAM keeps one string per range.
+    def transfer_kv(tokens, kv, stored_tokens = nil, offset: 0)
+      pos = kv.is_a?(File) ? offset : 0
       @active.each { |g,ctx,_| pos = g.transfer_kv(ctx,tokens,kv,stored_tokens,pos) }
+    end
+
+    # What a saved KV file and trunk state depend on. The logits group is
+    # left out: its buffers change with the sampling configuration.
+    def layout_signature
+      trunk = @active[0...-1].sum { |g,_,_| g.zero.sum { |_,words| words*4 } }
+      [kv_bytes(1), kv_bytes(4096), kv_bytes(@capacity), trunk].join(',')
     end
 
     def snapshot

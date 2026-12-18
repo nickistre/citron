@@ -17,6 +17,8 @@ module Citron
     BACKBONE_MATRIX_FORMATS = %w[Q4_K Q5_K Q6_K IQ4_XS].map { |type| TILES.fetch(type).first }.freeze
     attr_reader :ple_input, :rope_input
 
+    def self.second_shard(path) = path.sub(/-00001-of-00002\.gguf\z/, '-00002-of-00002.gguf')
+
     def self.prefill_batch(tokens, verifier: false, model: nil, capacity: nil, looped: nil)
       return 32 if tokens < 4096
       # Leave room for the two extra passes' KV and recurrent state at 256K.
@@ -1112,7 +1114,7 @@ module Citron
     def initialize(model)
       @embedding = model.tensors.fetch('token_embd.weight')
       @copies = model.metadata.fetch('qwen4exp.hyper_connection.count')
-      shard_path = model.path.sub(/-00001-of-00002\.gguf\z/, '-00002-of-00002.gguf')
+      shard_path = Qwen4.second_shard(model.path)
       shard = GGUF.new(shard_path)
       raise 'expected second Qwen4 shard' unless shard.metadata['split.no'] == 1
       @table = shard.tensors.fetch('per_layer_token_embd.weight')
