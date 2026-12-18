@@ -87,6 +87,8 @@ module Citron
 
     UI_DIRS = %w[deps/llama.cpp/ui/apps/chat/dist build/citron-ui/dist].map { |p| File.expand_path("../../#{p}", __dir__) }.freeze
     SAMPLE_FIELDS = %w[temperature reasoning_temperature top_k top_p min_p presence_penalty repetition_penalty].freeze
+    # OpenAI and llama-server reasoning_effort values without a Qwen4 level.
+    EFFORT_ALIASES = {'none'=>'off', 'minimal'=>'off', 'medium'=>'high'}.freeze
 
     def self.listen(path, host: '127.0.0.1', port: 8080, **options)
       ui = UI_DIRS.find { |dir| File.file?(File.join(dir, 'index.html')) }
@@ -221,7 +223,7 @@ module Citron
         raise ArgumentError, 'expected a chat_template_kwargs object' unless kwargs.is_a?(Hash)
         effort = @reasoning
         effort = kwargs['enable_thinking'] ? 'high' : 'off' if kwargs.key?('enable_thinking')
-        effort = data['reasoning_effort'] if data['reasoning_effort']
+        effort = EFFORT_ALIASES.fetch(data['reasoning_effort'], data['reasoning_effort']) if data['reasoning_effort']
       end
       sampling = Sampling.new(reasoning: effort, draft: @draft, **@sampling_options.merge(options))
       conversation = Chat.new(data['messages'], data.fetch('tools',[]), data.fetch('tool_choice','auto')) if chat

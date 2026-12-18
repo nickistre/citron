@@ -50,6 +50,18 @@ class ServerTest < Minitest::Test
     [res.status,res.body]
   end
 
+  def test_openai_reasoning_effort_aliases
+    messages = [{role: 'user', content: 'Hi'}]
+    {'none'=>'content', 'minimal'=>'content', 'medium'=>'reasoning_content'}.each do |effort, field|
+      status, body = request({messages: messages, reasoning_effort: effort}, pieces: ['hello'])
+      assert_equal 200, status, "#{effort}: #{body}"
+      assert_equal 'hello', JSON.parse(body).dig('choices', 0, 'message', field), effort
+    end
+    status, body = request({messages: messages, reasoning_effort: 'max'})
+    assert_equal 400, status
+    assert_match(/unknown reasoning effort/, body)
+  end
+
   def test_request_overrides_server_defaults_for_one_turn
     @server.instance_variable_set(:@reasoning, 'low')
     @server.instance_variable_set(:@sampling_options, {temperature: 0.6, min_p: 0.1})
