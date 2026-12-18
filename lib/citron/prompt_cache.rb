@@ -1,4 +1,6 @@
 require 'tmpdir'
+require 'digest'
+require_relative 'disk_cache'
 require_relative 'generation'
 
 module Citron
@@ -59,14 +61,16 @@ module Citron
   class PromptCache
     SPACING = 8192
     MAX_CHECKPOINTS = 32
-    Parked = Struct.new(:key, :tokens, :kv, :target, :draft, :checkpoints, :bytes)
+    Parked = Struct.new(:key, :tokens, :kv, :target, :draft, :checkpoints, :bytes, :used_at)
     attr_reader :cached_tokens
 
     def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192,
-                   storage: :ram, images: nil)
+                   storage: :ram, images: nil, disk: nil, min_checkpoints: 1)
       raise ArgumentError, 'cache-sessions must be positive' unless sessions.positive?
       raise ArgumentError, 'cache-storage must be file or ram' unless [:file,:ram].include?(storage)
       @file_backed = storage == :file
+      raise ArgumentError, 'cache-min-checkpoints must be -1 or more' if min_checkpoints < -1
+      @disk, @min_checkpoints = disk, min_checkpoints
       @images = images
       @looped = Weights.loop_adapter(looped) if looped
       @langfix = langfix
@@ -107,12 +111,10 @@ module Citron
       [[parts,history],draft]
     end
 
-    private def snapshot
-      target, draft = @target.snapshot, @drafter&.snapshot
+    # Keep a raw state as a checkpoint: in memory, or in the spill file with
+    # only the embedding history and draft ring positions in memory.
+    private def store_state(target, draft)
       return [target,draft] unless @file_backed
-
-      # The target and drafter share one slot. Keep the embedding history
-      # and draft ring positions with the range lengths in memory.
       parts = target.first
       if draft
         first, next_pos, ranges = draft
@@ -122,6 +124,8 @@ module Citron
       @spill ||= SpillFile.new(state_bytes)
       [[@spill.store(parts),parts.map(&:bytesize),target.last],draft]
     end
+
+    private def snapshot = store_state(@target.snapshot, @drafter&.snapshot)
 
     def generate(ids, limit, sampling:, seed:, reuse:, key: nil, timings: nil, &emit)
       sampling = sampling.for_generation(@vocab, ids)
@@ -302,8 +306,13 @@ module Citron
         kv.close if @file_backed
         raise
       end
-      @parked << Parked.new(@key,tokens.dup,kv,target,draft,points,bytes)
+      @parked << Parked.new(@key,tokens.dup,kv,target,draft,points,bytes,Time.now)
     end
+
+    # Image token ids index this process's encoder, so those sessions stay in memory.
+    def persistable?(tokens) = !!@disk && tokens.none?(&:negative?)
+    def layout = @layout ||= Digest::SHA256.digest("#{@target.layout_signature}|#{@drafter&.state_bytes}")
+    def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     def checkpoint(position)
       kept = @checkpoints.select { |n,_| n % SPACING == 0 }
