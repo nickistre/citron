@@ -149,6 +149,27 @@ class ServerTest < Minitest::Test
     assert_includes prompt,"<|im_start|>tool\nready\n<|im_end|>"
   end
 
+  # Tool schemas and non-string arguments use the template's tojson, which
+  # (in llama.cpp and Hugging Face) is Python json.dumps: ", " and ": "
+  # separators, non-ASCII kept. The expected tools line is llama.cpp's
+  # /apply-template output for the same tool and the Qwen4 GGUF template.
+  def test_tool_json_matches_template_tojson
+    tool = {'type'=>'function','function'=>{'name'=>'get_weather','description'=>'Current weather for a city',
+            'parameters'=>{'type'=>'object','properties'=>{'city'=>{'type'=>'string'},
+            'unit'=>{'type'=>'string','enum'=>['c','f'],'description'=>'é/ü'}},'required'=>['city']}}}
+    call = {'type'=>'function','function'=>{'name'=>'get_weather','arguments'=>'{"city":"Lacey","days":[1,2],"opts":{"a":1.5,"b":null}}'}}
+    turns = [{'role'=>'user','content'=>'weather?'},{'role'=>'assistant','content'=>nil,'tool_calls'=>[call]}]
+    marked = Citron::Chat.new(turns,[tool],'auto').prompt(Citron::Sampling.new(reasoning:'off'))
+    prompt = marked.b.delete("\xFF\xFE".b).force_encoding(Encoding::UTF_8)
+    assert_includes prompt, "<tools>\n" \
+      '{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city", ' \
+      '"parameters": {"type": "object", "properties": {"city": {"type": "string"}, "unit": {"type": "string", ' \
+      '"enum": ["c", "f"], "description": "é/ü"}}, "required": ["city"]}}}' "\n</tools>"
+    assert_includes prompt, "<parameter=city>\nLacey\n</parameter>\n"
+    assert_includes prompt, "<parameter=days>\n[1, 2]\n</parameter>\n"
+    assert_includes prompt, "<parameter=opts>\n{\"a\": 1.5, \"b\": null}\n</parameter>\n"
+  end
+
   # A message can mention the template's delimiters: their text in a message
   # is tokenized as ordinary text, while the template's own become the
   # special tokens; user-defined tokens are matched in both, as llama.cpp does.
