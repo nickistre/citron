@@ -8,6 +8,9 @@
    - The 105k-token restore, restart, shared-limit and exit-flush results are in llamacpp-amd §46 (addendum).
 2. **OpenAI `reasoning_effort` aliases** (`feature/reasoning-effort-aliases`, `72ec87b`, merged in `e1ae5db`). `none` and `minimal` mean `off`, `medium` means `high` (the default effort), so clients and proxies that send OpenAI or llama-server values no longer get 400 "unknown reasoning effort". Other unknown values still return 400.
    - Tested with the CPU suite (62 runs, 0 failures; 3 GPU cases skipped) in llamacpp-amd's Ubuntu 24.04 / Ruby 3.2 builder.
+3. **Tool JSON spaced like the template's `tojson`** (`feature/tool-json-spacing`, `1e8eeda`, merged in `0261fff`). Tool schemas in the system prompt, and non-string arguments of earlier tool calls, are written the way llama.cpp and Hugging Face render the GGUF template's `tojson` (Python `json.dumps`: `", "` and `": "`, non-ASCII kept) instead of compact JSON. Tool-call arguments in responses stay compact.
+   - Why: with reasoning off and no system message, Qwen4 denied having tools with compact JSON (0/4 calls on taki; llama-server on the same GGUF 6/6). A raw-prompt A/B went from 1/3 to 3/3 with the spacing.
+   - Tested with the CPU suite (63 runs, 0 failures; 3 GPU cases skipped); the new test checks the prompt against llama.cpp's `/apply-template` output.
 
 ---
 
