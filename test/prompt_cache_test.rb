@@ -103,6 +103,40 @@ class PromptCacheTest < Minitest::Test
     end
   end
 
+  def test_vulkan_disk_restore_after_restart
+    path = ENV['CITRON_VULKAN_MODEL']
+    skip unless path && defined?(Citron::Compute::Context)
+    [:file,:ram].each do |storage|
+      Dir.mktmpdir do |dir|
+        open = lambda do
+          Citron::PromptCache.new(Citron::GGUF.new(path),nil,4096,sessions:2,storage:storage,
+                                  disk:Citron::DiskCache.new(dir,stem:'t',file_key:'vulkan',limit_mib:-1))
+        end
+        c = open.()
+        a = Array.new(69) { |i| 100+i }
+        assert_equal 0,warm(c,a,'a')
+        target = c.instance_variable_get(:@target)
+        expected = [a.last,3].map { |id| target.step(id) }
+        c.close
+        c = open.()
+        # The checkpoint at the prompt boundary, then the live end.
+        assert_equal a.size-1,warm(c,a,'a')
+        target = c.instance_variable_get(:@target)
+        assert_equal expected.first,target.step(a.last)
+        assert_equal a.size,warm(c,a+[3],'a')
+        assert_equal expected.last,target.step(3)
+        c.close
+        # Saved under greedy graphs, restored under top-k graphs.
+        @sampling = Citron::Sampling.new(temperature:0.5,top_k:4)
+        c = open.()
+        assert_operator warm(c,a+[3,4],'a'),:>=,a.size
+      ensure
+        @sampling = Citron::Sampling.new
+        c&.close
+      end
+    end
+  end
+
   def test_cached_wide_tails_cover_aligned_remainders_without_changing_short_schedules
     graph = Citron::Qwen4PromptGraph
     [16,511,1024,4095].each do |first|
