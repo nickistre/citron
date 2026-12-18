@@ -146,4 +146,32 @@ class PromptDiskTest < Minitest::Test
       end
     end
   end
+
+  def test_sessions_survive_a_restart
+    STORAGES.each do |storage|
+      fresh_dir do
+        c = cache(storage)
+        warm(c, 'a', [1,2,3,4]); warm(c, 'b', [5,6,7,8])
+        c.close
+        assert_equal %w[a b], disk.entries.map(&:key) # least recently used first
+        c = cache(storage)
+        assert_equal 3, warm(c, 'b', [5,6,7,8,9])
+        assert_equal 3, warm(c, 'a', [1,2,3,4,9])
+      ensure
+        c&.close
+      end
+    end
+  end
+
+  def test_image_sessions_stay_off_disk
+    fresh_dir do
+      c = cache(:file, sessions: 2)
+      warm(c, 'img', [1,-3,-4,2]); warm(c, 'b', [5,6,7]); warm(c, 'c', [8,9,10])
+      assert_empty disk_keys(c)
+      c.close
+      assert_equal %w[b c], disk.entries.map(&:key)
+    ensure
+      c&.close
+    end
+  end
 end

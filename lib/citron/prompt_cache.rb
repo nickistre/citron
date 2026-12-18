@@ -81,9 +81,18 @@ module Citron
     end
 
     def close
+      flush if @disk && @target
       trim_parked(0,0)
       release_graph
       @spill&.close
+    end
+
+    # Most valuable first, so a stop timeout cuts the least useful writes.
+    private def flush
+      park(@session_limit)
+      demote(@parked.pop) until @parked.empty?
+    rescue StandardError => e
+      warn "citron: prompt cache: flush at exit failed: #{e.full_message}"
     end
 
     private def release_graph

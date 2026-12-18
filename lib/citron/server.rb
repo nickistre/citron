@@ -124,7 +124,7 @@ module Citron
     end
 
     def close
-      @cache.close
+      @slot.synchronize { @cache.close }
       @images&.close
       Vocab.close(@vocab)
     end
