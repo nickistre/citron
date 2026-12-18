@@ -1,3 +1,5 @@
+require 'forwardable'
+
 module Citron
   class Sampling
     EFFORTS = %w[off low high xhigh].freeze
@@ -97,6 +99,35 @@ module Citron
         text = header + "<|im_end|>\n<|im_start|>user\n" + text + "<|im_end|>\n"
       end
       text + "<|im_start|>assistant\n<think>" + (@reasoning == 'off' ? '</think>' : '')
+    end
+  end
+
+  # Makes the answer open with one token, e.g. <tool_call> for tool_choice
+  # "required". Until the answer starts (at the close of reasoning when the
+  # prompt ends in <think>) it samples as the wrapped Sampling does; then the
+  # next token's distribution is that token alone, so DFlash2 verification
+  # also rejects any other draft. Like Sampling, a step returns a new object
+  # and never changes the caller's phase.
+  class ForcedToken
+    extend Forwardable
+    def_delegators :@inner, :temperature, :reasoning_temperature, :top_k, :top_p, :min_p, :presence_penalty,
+                   :repetition_penalty, :greedy_throughout?, :penalties?, :format_prompt
+
+    def initialize(inner, token, after = nil)
+      @inner, @token, @after = inner, token, after
+    end
+
+    def for_generation(vocab, ids)
+      after = Vocab.tokens(vocab, '</think>').fetch(0) if ids.last == Vocab.tokens(vocab, '<think>').fetch(0)
+      ForcedToken.new(@inner.for_generation(vocab, ids), @token, after)
+    end
+
+    def target(row) = @after ? @inner.target(row) : {@token=>1.0}
+    def sample(row, rng) = @after ? @inner.sample(row, rng) : @token
+
+    def after_token(id)
+      return @inner.after_token(id) unless @after
+      ForcedToken.new(@inner.after_token(id), @token, id == @after ? nil : @after)
     end
   end
 end
