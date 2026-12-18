@@ -38,7 +38,7 @@ module Citron
       unless @tools.empty?
         header << "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
         header << "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n"
-        @tools.each { |tool| header << "#{plain(JSON.generate(tool))}\n" }
+        @tools.each { |tool| header << "#{plain(Chat.tojson(tool))}\n" }
         header << "</tools>\n\nIf you choose to call a function, use exactly this format:\n"
         header << "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>"
       end
@@ -184,9 +184,21 @@ module Citron
       result = "<tool_call>\n<function=#{plain(f['name'])}>\n"
       args.each do |key,value|
         raise ArgumentError, 'invalid parameter name' unless identifier?(key)
-        result << "<parameter=#{plain(key)}>\n#{plain(checked(value.is_a?(String) ? value : JSON.generate(value)))}\n</parameter>\n"
+        result << "<parameter=#{plain(key)}>\n#{plain(checked(value.is_a?(String) ? value : Chat.tojson(value)))}\n</parameter>\n"
       end
       result + "</function>\n</tool_call>"
+    end
+
+    # The GGUF template's tojson filter as llama.cpp and Hugging Face render
+    # it, i.e. Python's json.dumps: ", " and ": " separators, non-ASCII kept.
+    # The model saw tool schemas spaced this way in training; compact JSON
+    # measurably weakens tool calling with reasoning off.
+    def self.tojson(value)
+      case value
+      when Hash then '{' + value.map { |k, v| "#{JSON.generate(k.to_s)}: #{tojson(v)}" }.join(', ') + '}'
+      when Array then '[' + value.map { |v| tojson(v) }.join(', ') + ']'
+      else JSON.generate(value)
+      end
     end
   end
 end
